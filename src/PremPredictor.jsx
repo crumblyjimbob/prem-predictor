@@ -2821,6 +2821,97 @@ function Table({ league, gw, standings, me, ledger, bonusByGw, epl, onRefreshEpl
 
 /* ---------------------------------- admin --------------------------------- */
 
+/* A deadline reminder the admin fires into the group chat.
+
+   WhatsApp gives a web link no way to target a particular group, so this
+   writes the message and hands it over — the admin picks the chat. That is
+   also why it needs no phone numbers: the kv store is readable by anyone with
+   the site URL, so people's numbers have no business being in it.
+
+   It only appears while there is something to chase: a deadline still ahead,
+   and at least one player who has not put picks in. */
+function DeadlineNudge({ league, gw, fixtures, allPreds, toast }) {
+  const [sending, setSending] = useState(false);
+  const deadline = deadlineOf(fixtures?.fixtures);
+  if (!deadline || isShut(deadline)) return null;
+
+  const hasPicks = (p) => Object.keys(allPreds?.[p.id] || {}).length > 0;
+  const inList = league.players.filter(hasPicks);
+  const missing = league.players.filter((p) => !hasPicks(p));
+  if (!missing.length) return null;
+
+  // the countdown without the seconds — they are stale the moment it is sent
+  const leftText = () => {
+    const ms = Math.max(0, deadline - Date.now());
+    const d = Math.floor(ms / 86400e3);
+    const h = Math.floor(ms / 3600e3) % 24;
+    const m = Math.floor(ms / 60e3) % 60;
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m`;
+    return `${m}m`;
+  };
+
+  const compose = () => {
+    const when = new Date(deadline).toLocaleString(undefined, {
+      weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+    });
+    const site = typeof window === "undefined" ? "" : window.location.host;
+    return [
+      `Pres Prem Predictor — Matchweek ${gw}`,
+      "",
+      `⏰ Predictions close in ${leftText()}`,
+      `   ${when}`,
+      "",
+      `✅ In (${inList.length}): ${inList.map((p) => p.name).join(", ") || "nobody yet"}`,
+      `⏳ Missing (${missing.length}): ${missing.map((p) => p.name).join(", ")}`,
+      "",
+      site,
+    ].join("\n");
+  };
+
+  const nudge = async () => {
+    const text = compose();
+    setSending(true);
+    try {
+      // on a phone this is the share sheet, with the group a tap away
+      if (navigator.share) {
+        try {
+          await navigator.share({ text });
+          return;
+        } catch (e) {
+          // backing out of the sheet is a choice, not a failure
+          if (e?.name === "AbortError") return;
+        }
+      }
+      // no share sheet, as on most desktop browsers: WhatsApp's own chat picker
+      const wa = `https://wa.me/?text=${encodeURIComponent(text)}`;
+      if (window.open(wa, "_blank", "noopener")) return;
+      // popup blocked — leave them something they can paste
+      await navigator.clipboard.writeText(text);
+      toast("Reminder copied — paste it into the group");
+    } catch {
+      toast("Couldn't hand that to WhatsApp", "err");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <Panel title="Deadline nudge" tone="m" note={`MW ${gw}`}>
+      <div className="panel-bd">
+        <p className="small mute" style={{ margin: "0 0 12px", lineHeight: 1.6 }}>
+          {missing.length} of {league.players.length} {missing.length === 1 ? "player has" : "players have"} no
+          predictions in, and the deadline is {leftText()} away. This writes the reminder and hands it to
+          WhatsApp — you choose the group.
+        </p>
+        <button className="btn pri" onClick={nudge} disabled={sending}>
+          {sending ? "Opening…" : "Nudge the group"}
+        </button>
+      </div>
+    </Panel>
+  );
+}
+
 function Admin({ league, setLeague, gw, fixtures, setFixtures, toast, pullFixtures, refreshScores,
   autoSync, busy, allPreds, gwOpen, onSetGwOpen, gwPts, adjust, onSetAdjust, ledger, onRecalc }) {
   const [newName, setNewName] = useState("");
@@ -3040,6 +3131,7 @@ function Admin({ league, setLeague, gw, fixtures, setFixtures, toast, pullFixtur
 
   return (
     <div className="wrap">
+      <DeadlineNudge league={league} gw={gw} fixtures={fixtures} allPreds={allPreds} toast={toast} />
       <Panel title="Fixtures" tone="m"
         note={editGw !== gw
           ? `Editing MW ${editGw}`
