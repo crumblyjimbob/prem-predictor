@@ -3918,13 +3918,37 @@ export default function PremPredictor() {
       await sSet(K.fixtures(n), rec);
       await prunePicks(n, list);
       setFixtures(rec);
-      const nextLeague = { ...league, syncedAt: Date.now() };
+
+      /* Catch the league up to the real calendar.
+
+         This used to refresh the current week's fixtures and nothing else, on
+         the reasoning that the week number was the roll-over's job. That left
+         no way back if the league ever fell behind: the roll-over would not
+         move it, and Sync — the one button anyone would press — did not touch
+         the week number either, so the app sat on a finished matchweek with
+         the season running away from it.
+
+         The feed knows which matchday the season is actually on, so ask it.
+         Only move forward, only once this week is played out, and only to a
+         week the feed will own. */
+      let weekNow = n;
+      const done = list.length > 0 && list.every(isFinished);
+      if (done) {
+        const live = await fetchFootball("current").catch(() => null);
+        const target = Math.max(1, Math.min(38, +live?.currentMatchday || 0));
+        if (target > n && usesApi(target)) {
+          const ahead = await pullFixtures(target, true);
+          if (ahead?.fixtures?.length) weekNow = target;
+        }
+      }
+
+      const nextLeague = { ...league, currentGw: weekNow, syncedAt: Date.now() };
       await sSet(K.league, nextLeague);
       setLeague(nextLeague);
     } catch {
       /* leave whatever is already stored in place */
     }
-  }, [league, prunePicks]);
+  }, [league, prunePicks, pullFixtures]);
 
   useEffect(() => {
     if (!league || !me || loading || autoRef.current.pulled) return;
@@ -3973,13 +3997,7 @@ export default function PremPredictor() {
     if (Date.now() < openAt.getTime()) return;
     autoRef.current.rolling = true;
     (async () => {
-      const rec = await pullFixtures(gw + 1, true);
-      /* If the next week has already been played out, this league has fallen
-         behind the real calendar. Advancing into it would open a matchweek
-         nobody could possibly predict and score everyone zero for it, so stop
-         and leave the decision to the admin. `rolling` stays latched so this
-         does not retry on every render. */
-      if (rec?.fixtures?.length && rec.fixtures.every(isFinished)) return;
+      await pullFixtures(gw + 1, true);
       const next = { ...league, currentGw: gw + 1, syncedAt: Date.now() };
       if (await sSet(K.league, next)) setLeague(next);
       autoRef.current.rolling = false;
