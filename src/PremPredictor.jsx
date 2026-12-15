@@ -2855,7 +2855,9 @@ function DeadlineNudge({ league, gw, fixtures, allPreds, toast }) {
     const when = new Date(deadline).toLocaleString(undefined, {
       weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
     });
-    const site = typeof window === "undefined" ? "" : window.location.host;
+    // the full origin, scheme and all: WhatsApp only turns a bare host into a
+    // tappable link some of the time, but "https://…" it always does
+    const site = typeof window === "undefined" ? "" : window.location.origin;
     return [
       `Pres Prem Predictor — Matchweek ${gw}`,
       "",
