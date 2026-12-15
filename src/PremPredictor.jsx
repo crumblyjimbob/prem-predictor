@@ -623,6 +623,29 @@ const isLive = (fx) =>
   fx.status === "live" ||
   (!isFinished(fx) && Date.now() >= koTime(fx) && Date.now() < koTime(fx) + 2.5 * 3600e3);
 
+/* The feed can be hours late with a result, and until it catches up it still
+   reports the match as upcoming. Two consequences, both of which bit a real
+   matchweek: a fixture already recorded as finished must not be walked back to
+   upcoming — that reopens a week that is over and undoes a result entered by
+   hand — and a week must not stay open for ever waiting on a score that has
+   not been published. */
+const STAGE = { upcoming: 0, live: 1, finished: 2 };
+
+// a fixture only ever moves forwards: upcoming -> live -> finished
+function mergeStatus(incoming, prev) {
+  const next = STAGE[incoming] == null ? null : incoming;
+  if (!next) return prev || "upcoming";
+  if (!prev) return next;
+  return STAGE[next] >= STAGE[prev] ? next : prev;
+}
+
+// a few hours past kick-off a match has been played, whatever the feed says.
+// Used to decide a matchweek is over, never to score it — points still come
+// from a real result, so a missing one is worth nothing to anybody.
+const PLAYED_AFTER = 3.5 * 3600e3;
+const playedOut = (fx) =>
+  isFinished(fx) || (koTime(fx) > 0 && Date.now() > koTime(fx) + PLAYED_AFTER);
+
 function fmtKo(fx) {
   if (!fx.ko) return "TBC";
   const d = new Date(fx.ko);
@@ -3756,7 +3779,7 @@ export default function PremPredictor() {
           ko: f.ko || prev?.ko || null,
           hs: f.hs == null ? prev?.hs ?? null : Math.max(0, Math.min(20, +f.hs)),
           as: f.as == null ? prev?.as ?? null : Math.max(0, Math.min(20, +f.as)),
-          status: ["upcoming", "live", "finished"].includes(f.st) ? f.st : prev?.status || "upcoming",
+          status: mergeStatus(f.st, prev?.status),
         };
       });
       const rec = { gw: n, fixtures: list, updatedAt: Date.now() };
@@ -3792,7 +3815,7 @@ export default function PremPredictor() {
           ...f,
           hs: u.hs == null ? f.hs : Math.max(0, Math.min(20, +u.hs)),
           as: u.as == null ? f.as : Math.max(0, Math.min(20, +u.as)),
-          status: ["upcoming", "live", "finished"].includes(u.st) ? u.st : f.status,
+          status: mergeStatus(u.st, f.status),
         };
       });
       const rec = { ...fx, fixtures: list, updatedAt: Date.now() };
@@ -3911,7 +3934,7 @@ export default function PremPredictor() {
           ko: f.ko || prev?.ko || null,
           hs: f.hs == null ? prev?.hs ?? null : Math.max(0, Math.min(20, +f.hs)),
           as: f.as == null ? prev?.as ?? null : Math.max(0, Math.min(20, +f.as)),
-          status: ["upcoming", "live", "finished"].includes(f.st) ? f.st : prev?.status || "upcoming",
+          status: mergeStatus(f.st, prev?.status),
         };
       });
       const rec = { gw: n, fixtures: list, updatedAt: Date.now() };
@@ -3932,7 +3955,9 @@ export default function PremPredictor() {
          Only move forward, only once this week is played out, and only to a
          week the feed will own. */
       let weekNow = n;
-      const done = list.length > 0 && list.every(isFinished);
+      // `playedOut` for the same reason as the roll-over: a result the feed has
+      // not published must not keep Sync pinned to a week that is over
+      const done = list.length > 0 && list.every(playedOut);
       if (done) {
         const live = await fetchFootball("current").catch(() => null);
         const target = Math.max(1, Math.min(38, +live?.currentMatchday || 0));
@@ -3989,7 +4014,11 @@ export default function PremPredictor() {
        matchweek 3 to 7. */
     if (fixtures.gw != null && fixtures.gw !== gw) return;
     const all = fixtures.fixtures;
-    if (!all.every(isFinished)) return;
+    /* `playedOut`, not `isFinished`: a result the feed has not published yet
+       would otherwise hold the matchweek open indefinitely. That is exactly
+       what happened when the last match of a week sat unscored for most of a
+       day — the week could only be moved on by entering the score by hand. */
+    if (!all.every(playedOut)) return;
     const lastEnd = Math.max(...all.map(koTime)) + 2 * 3600e3;
     const openAt = new Date(lastEnd);
     openAt.setDate(openAt.getDate() + 1);
